@@ -220,7 +220,7 @@ def apply_deepseek_reasoning_patch() -> None:
     _original = LiteLLMAnthropicMessagesAdapter.translate_anthropic_messages_to_openai
 
     def _patched_translate(
-        self: Any, messages: list, model: str | None = None
+        self: Any, messages: list, model: str | None = None, **kwargs: Any
     ) -> list:
         rc_by_idx: dict[int, str] = {}
         assistant_idx = 0
@@ -231,7 +231,7 @@ def apply_deepseek_reasoning_patch() -> None:
                     rc_by_idx[assistant_idx] = rc
                 assistant_idx += 1
 
-        result = _original(self, messages, model=model)
+        result = _original(self, messages, model=model, **kwargs)
 
         assistant_idx = 0
         for msg in result:
@@ -239,6 +239,8 @@ def apply_deepseek_reasoning_patch() -> None:
                 continue
             if assistant_idx in rc_by_idx:
                 msg["reasoning_content"] = rc_by_idx[assistant_idx]
+            elif not model or not _is_deepseek_v4(model):
+                msg.pop("reasoning_content", None)
             elif (
                 model
                 and _is_deepseek_v4(model)
@@ -286,6 +288,7 @@ def apply_deepseek_reasoning_patch() -> None:
         self: Any,
         anthropic_message_request: Any,
         new_kwargs: dict,
+        **kwargs: Any,
     ) -> None:
         thinking = anthropic_message_request.get("thinking")
         model = new_kwargs.get("model", "")
@@ -297,7 +300,7 @@ def apply_deepseek_reasoning_patch() -> None:
         ):
             new_kwargs["thinking"] = thinking
             return
-        return _original_thinking(self, anthropic_message_request, new_kwargs)
+        return _original_thinking(self, anthropic_message_request, new_kwargs, **kwargs)
 
     LiteLLMAnthropicMessagesAdapter._translate_thinking_to_openai = (
         _patched_translate_thinking

@@ -232,8 +232,10 @@ def apply_tool_result_image_patch() -> None:
 
     _original = LiteLLMAnthropicMessagesAdapter.translate_anthropic_messages_to_openai
 
-    def _patched_translate(self: Any, messages: list, model: str | None = None) -> list:
-        result = _original(self, messages, model=model)
+    def _patched_translate(
+        self: Any, messages: list, model: str | None = None, **kwargs: Any
+    ) -> list:
+        result = _original(self, messages, model=model, **kwargs)
         # Best-effort: a defect here would break every request, so never let
         # these repairs raise on the LLM critical path.
         try:
