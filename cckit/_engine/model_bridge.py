@@ -20,10 +20,11 @@ import asyncio
 import importlib
 import json
 import logging
+import re
 import socket
 import uuid
 from collections.abc import AsyncIterator
-from contextlib import suppress
+from contextlib import aclosing, suppress
 from dataclasses import dataclass
 from typing import Any
 
@@ -442,9 +443,41 @@ def _strip_image_blocks(messages: Any) -> tuple[Any, int]:
     return new_messages, replaced
 
 
-def _error_sse_frame(message: str) -> bytes:
+def _bridge_error(exc: Exception) -> tuple[int, dict[str, Any], dict[str, str]]:
+    """Preserve upstream HTTP semantics without exposing SDK request dumps."""
+    response = getattr(exc, "response", None)
+    status = getattr(exc, "status_code", None) or getattr(response, "status_code", None)
+    if not isinstance(status, int) or not 400 <= status <= 599:
+        status = 504 if isinstance(exc, TimeoutError) else 502
+    kind = {
+        401: "authentication_error", 402: "billing_error", 403: "permission_error",
+        404: "not_found_error", 413: "request_too_large", 429: "rate_limit_error",
+        529: "overloaded_error",
+    }.get(status, "invalid_request_error" if status < 500 else "api_error")
+    body = getattr(exc, "body", None)
+    if not isinstance(body, dict) and response is not None:
+        with suppress(Exception):
+            body = response.json()
+    error = body.get("error", body) if isinstance(body, dict) else None
+    message = error.get("message") if isinstance(error, dict) else None
+    if not isinstance(message, str) or not message.strip():
+        message = f"Upstream model request failed (HTTP {status})"
+    else:
+        # Never pass through headers, credentials, or multiline debug output.
+        message = message.strip().splitlines()[0][:512]
+        message = re.sub(r"(?i)\b(?:bearer\s+|sk-|gh[pousr]_|github_pat_)[^\s,;]+", "[redacted]", message)
+        message = re.sub(r"(?i)(?:api[_-]?key|authorization|access_token|refresh_token|password|secret)\b[\"']?\s*[:=].*", "[redacted]", message)
+    headers = {}
+    if 400 <= status < 500 and status not in (408, 409, 429):
+        headers["x-should-retry"] = "false"
+    retry_after = getattr(response, "headers", {}).get("retry-after")
+    if retry_after and re.fullmatch(r"[0-9]{1,6}", retry_after):
+        headers["retry-after"] = retry_after
+    return status, {"type": "error", "error": {"type": kind, "message": message}}, headers
+
+
+def _error_sse_frame(payload: dict[str, Any]) -> bytes:
     """Encode an Anthropic-style error SSE frame."""
-    payload = {"type": "error", "error": {"type": "api_error", "message": message}}
     body = json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
     return f"event: error\ndata: {body}\n\n".encode()
 
@@ -989,6 +1022,24 @@ class LiteLLMAnthropicBridge:
         StreamingResponse = starlette_resp.StreamingResponse
         Response = starlette_resp.Response
 
+        class BridgeStream(StreamingResponse):
+            async def stream_response(self, send: Any) -> None:
+                # Prime and consume on the same task: the iterator owns an OTEL context.
+                async with aclosing(self.body_iterator) as chunks:
+                    try:
+                        first = await anext(chunks)
+                    except Exception as exc:
+                        status, error, headers = _bridge_error(exc)
+                        response = JSONResponse(error, status_code=status, headers=headers)
+                        await send({"type": "http.response.start", "status": status, "headers": response.raw_headers})
+                        await send({"type": "http.response.body", "body": response.body})
+                        return
+                    await send({"type": "http.response.start", "status": 200, "headers": self.raw_headers})
+                    await send({"type": "http.response.body", "body": first, "more_body": True})
+                    async for chunk in chunks:
+                        await send({"type": "http.response.body", "body": chunk, "more_body": True})
+                    await send({"type": "http.response.body", "body": b"", "more_body": False})
+
         async def health(_: Any) -> Any:
             return JSONResponse({"ok": True})
 
@@ -1009,7 +1060,7 @@ class LiteLLMAnthropicBridge:
                 )
                 if payload.get("stream"):
                     kwargs["stream"] = True
-                    return StreamingResponse(
+                    return BridgeStream(
                         self._wrap_stream(kwargs, route, parent_ctx, payload),
                         media_type="text/event-stream",
                         headers={"cache-control": "no-cache", "x-accel-buffering": "no"},
@@ -1084,10 +1135,8 @@ class LiteLLMAnthropicBridge:
                 body = resp.model_dump(mode="json", exclude_none=True) if hasattr(resp, "model_dump") else resp
                 return JSONResponse(body)
             except Exception as exc:
-                return JSONResponse(
-                    {"type": "error", "error": {"type": "api_error", "message": str(exc)}},
-                    status_code=500,
-                )
+                status, error, headers = _bridge_error(exc)
+                return JSONResponse(error, status_code=status, headers=headers)
 
         async def count_tokens(request: Any) -> Any:
             payload = await request.json()
@@ -1216,6 +1265,7 @@ class LiteLLMAnthropicBridge:
             context=parent_ctx,
             attributes=attrs,
         ) as span:
+            started = False
             try:
                 stream = await litellm.anthropic.messages.acreate(**kwargs)
                 async for chunk in stream:
@@ -1227,6 +1277,7 @@ class LiteLLMAnthropicBridge:
                         raw = json.dumps(chunk).encode()
                     _try_extract_usage(raw, usage_data)
                     _try_extract_stream_content(raw, content_acc)
+                    started = True
                     yield raw
             except Exception as exc:
                 try:
@@ -1234,8 +1285,11 @@ class LiteLLMAnthropicBridge:
                     span.set_status(StatusCode.ERROR)
                 except ImportError:
                     pass
-                span.record_exception(exc)
-                yield _error_sse_frame(str(exc))
+                status, error, _ = _bridge_error(exc)
+                span.set_attribute("http.response.status_code", status)
+                if not started:
+                    raise
+                yield _error_sse_frame(error)
             else:
                 # Fallback: when the upstream provider's SSE stream did
                 # not surface usage at all (some LiteLLM adapters strip
