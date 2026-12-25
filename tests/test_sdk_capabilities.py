@@ -46,7 +46,7 @@ def _build_opts(agent, ctx, model=None, prepared=None, instruction=""):
         model="claude-sonnet-4-6", api_key="", base_url=""
     )
     return runner._build_options(
-        agent, ctx, model, prepared, SandboxOptions(), None, instruction, RunState("t")
+        agent, ctx, model, prepared, SandboxOptions(), None, None, instruction, RunState("t")
     )
 
 
@@ -204,7 +204,7 @@ def test_build_options_session_store_from_runner_config():
     prepared = PreparedModelEndpoint(model="claude-sonnet-4-6", api_key="", base_url="")
     opts = runner._build_options(
         agent, RunContext(prompt="x"), model, prepared, SandboxOptions(),
-        None, "", RunState("t"),
+        None, None, "", RunState("t"),
     )
     assert opts.session_store is store
 
@@ -308,7 +308,7 @@ def test_build_options_session_store_flush_from_runner_config():
     prepared = PreparedModelEndpoint(model="claude-sonnet-4-6", api_key="", base_url="")
     opts = runner._build_options(
         agent, RunContext(prompt="x"), model, prepared, SandboxOptions(),
-        None, "", RunState("t"),
+        None, None, "", RunState("t"),
     )
     assert opts.session_store is store
     assert opts.session_store_flush == "batched"

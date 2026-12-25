@@ -5,8 +5,8 @@ both of which end with the model insisting a tool returned nothing.
 
 Defect 1 — a single image block is flattened to text
 ----------------------------------------------------
-A ``tool_result`` whose content list holds exactly **one** ``image`` block
-becomes a plain data-URI **string**::
+On LiteLLM <= 1.96.2 a ``tool_result`` whose content list holds exactly
+**one** ``image`` block becomes a plain data-URI **string**::
 
     # transformation.py (single-item branch)
     tool_result = ChatCompletionToolMessage(
@@ -18,7 +18,10 @@ becomes a plain data-URI **string**::
 The multi-item branch a few lines below does the right thing and builds a
 list of ``ChatCompletionImageObject`` parts.  So a tool that returns *one*
 image silently degrades to text while the same tool returning *two* blocks
-works — the inconsistency is the whole bug.
+works — the inconsistency is the whole bug.  (1.115.0 structures the
+single-item case too; see "Upstream status" below — the image is then
+structured correctly but still buried in the ``tool`` message, which is
+the second half of the problem.)
 
 Downstream OpenAI-compatible providers then receive a very long string
 instead of an image.  The model never sees the pixels: it answers from the
@@ -73,8 +76,17 @@ bare data-URI string (the bug)               blind        blind
 image moved to a following ``user`` message  **sees it**  **sees it**
 ===========================================  ==========  =================
 
-Upstream status (checked 2026-08-13, still unfixed on 1.96.2)
-------------------------------------------------------------
+Upstream status (re-checked on 1.115.0)
+--------------------------------------
+* 1.96.2 (checked 2026-08-13) flattened a single-image ``tool_result`` to a
+  bare data-URI string — defect 1 above.
+* 1.115.0 structures it in place instead (``content=[{"type": "image_url",
+  …}]``, the shape pull/25476 proposed).  That is *not* sufficient on its
+  own: per the table above, ``claude-sonnet-4-6`` behind the NetEase gateway
+  is still blind to an image left inside a ``role:"tool"`` message, so the
+  relocation into a following ``user`` message is still required.
+* The multi-text list shape (defect 2) is unchanged in 1.115.0 — still
+  flattened here.
 * https://github.com/BerriAI/litellm/issues/24968 — bug report, closed by
   the stale bot without a fix.
 * https://github.com/BerriAI/litellm/pull/25476 — structures the single-item
@@ -82,8 +94,7 @@ Upstream status (checked 2026-08-13, still unfixed on 1.96.2)
   own, per the table above.
 * https://github.com/BerriAI/litellm/pull/34462 — moves tool images into a
   following ``user`` message (and repairs the Responses adapter, which drops
-  them entirely); still open against ``litellm_internal_staging``.  This is
-  the behaviour reproduced here.
+  them entirely).  This is the behaviour reproduced here.
 
 Defect 2 has no upstream ticket that we could find; the list shape is valid
 per the OpenAI schema, so it is arguably a provider-side limitation rather
@@ -223,11 +234,17 @@ def apply_tool_result_image_patch() -> None:
         return
 
     try:
-        from litellm.llms.anthropic.experimental_pass_through.adapters.transformation import (
+        from litellm.llms.anthropic.messages.adapters.transformation import (
             LiteLLMAnthropicMessagesAdapter,
         )
     except ImportError:
-        logger.debug("LiteLLM adapter not available; skipping tool-result image patch")
+        # Loud on purpose: a silent skip here means tool-result images stay
+        # buried in ``role:"tool"`` messages and vision models go blind.
+        logger.warning(
+            "LiteLLM Anthropic adapter not found at "
+            "litellm.llms.anthropic.messages.adapters.transformation; "
+            "tool-result image patch NOT applied",
+        )
         return
 
     _original = LiteLLMAnthropicMessagesAdapter.translate_anthropic_messages_to_openai

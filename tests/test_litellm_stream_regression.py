@@ -2,7 +2,7 @@
 
 import pytest
 from litellm import ModelResponseStream
-from litellm.llms.anthropic.experimental_pass_through.adapters.streaming_iterator import (
+from litellm.llms.anthropic.messages.adapters.streaming_iterator import (
     AnthropicStreamWrapper,
 )
 

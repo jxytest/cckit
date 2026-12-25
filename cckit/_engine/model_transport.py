@@ -90,9 +90,16 @@ def sanitize_payload(
     payload: dict[str, Any],
     transport: ResolvedTransport,
 ) -> dict[str, Any]:
-    """Drop Anthropic-only params that are incompatible with the transport protocol."""
+    """Drop Anthropic-only params that are incompatible with the transport protocol.
+
+    Only the ``chat`` transport drops them: OpenAI-compatible gateways reject
+    unknown top-level params.  ``anthropic`` forwards them verbatim, and
+    ``responses`` leaves them for LiteLLM's Responses adapter, which
+    translates ``output_config`` (effort) and knows ``context_management``
+    (compaction) — dropping them there would silently disable both.
+    """
     kwargs = dict(payload)
-    if transport.protocol == "anthropic":
+    if transport.protocol != "chat":
         return kwargs
     dropped = sorted(k for k in _CHAT_DROPPED_ANTHROPIC_FIELDS if k in kwargs)
     for k in dropped:
@@ -107,9 +114,14 @@ def clamp_max_tokens(
     transport: ResolvedTransport,
     configured: int,
 ) -> dict[str, Any]:
-    """Clamp ``max_tokens`` to the configured model limit for non-Anthropic transports."""
+    """Clamp ``max_tokens`` to the configured model limit for the chat transport.
+
+    ``anthropic`` and ``responses`` keep the SDK-requested value: the
+    Anthropic path talks to the CLI directly, and the Responses API maps it
+    to ``max_output_tokens`` under the provider's own limit.
+    """
     kwargs = dict(payload)
-    if transport.protocol == "anthropic":
+    if transport.protocol != "chat":
         return kwargs
     limit = _coerce_positive_int(configured)
     if limit is None:

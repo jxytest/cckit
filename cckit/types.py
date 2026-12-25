@@ -64,6 +64,11 @@ def _normalize_model_base_url(value: str) -> str:
     suffix_rewrites = (
         ("/v1/messages", ""),
         ("/messages", ""),
+        # LiteLLM joins the Responses route onto ``api_base`` verbatim
+        # (``join_api_base(api_base, "responses")``), so a pasted
+        # ``/v1/responses`` would otherwise become ``/v1/responses/responses``.
+        ("/v1/responses", "/v1"),
+        ("/responses", ""),
         ("/v1/chat/completions", "/v1"),
         ("/chat/completions", ""),
     )

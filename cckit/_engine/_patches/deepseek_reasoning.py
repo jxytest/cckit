@@ -18,6 +18,16 @@ causing the second turn onward to fail with::
 
 Both phases are required: phase 1 sets the value, phase 2 carries it through.
 
+LiteLLM 1.115 note
+------------------
+The adapter moved from
+``litellm.llms.anthropic.experimental_pass_through.adapters.transformation``
+to ``litellm.llms.anthropic.messages.adapters.transformation`` (the old path
+no longer exists), and it now derives ``reasoning_content`` from
+``thinking`` blocks on its own for every model.  Phase 2 therefore only
+carries over values the source message explicitly carried (the placeholder
+or the recovered reasoning) and leaves anything upstream derived untouched.
+
 See: https://github.com/BerriAI/litellm/issues/26395
 """
 
@@ -197,11 +207,14 @@ def apply_deepseek_reasoning_patch() -> None:
     """Phase 2: monkey-patch the Anthropic adapter to preserve ``reasoning_content``.
 
     LiteLLM's ``translate_anthropic_messages_to_openai`` creates fresh
-    ``ChatCompletionAssistantMessage`` dicts and never copies the
+    ``ChatCompletionAssistantMessage`` dicts and never copies an explicit
     ``reasoning_content`` field from the source message — even though the
     TypedDict supports it.  This patch wraps the method so that after
     translation, ``reasoning_content`` is carried over from the original
     Anthropic-format messages to the translated OpenAI-format messages.
+
+    Values the upstream translator derived itself (from ``thinking`` blocks,
+    since LiteLLM 1.115) are left as they are; the patch never strips them.
 
     Idempotent and safe to call multiple times.
     """
@@ -210,11 +223,18 @@ def apply_deepseek_reasoning_patch() -> None:
         return
 
     try:
-        from litellm.llms.anthropic.experimental_pass_through.adapters.transformation import (
+        from litellm.llms.anthropic.messages.adapters.transformation import (
             LiteLLMAnthropicMessagesAdapter,
         )
     except ImportError:
-        logger.debug("LiteLLM adapter not available; skipping reasoning patch")
+        # Loud on purpose: a silent skip here means DeepSeek V4 multi-turn
+        # conversations start failing with "reasoning_content must be passed
+        # back" at the second turn, far away from the cause.
+        logger.warning(
+            "LiteLLM Anthropic adapter not found at "
+            "litellm.llms.anthropic.messages.adapters.transformation; "
+            "DeepSeek reasoning patch NOT applied",
+        )
         return
 
     _original = LiteLLMAnthropicMessagesAdapter.translate_anthropic_messages_to_openai
@@ -233,28 +253,17 @@ def apply_deepseek_reasoning_patch() -> None:
 
         result = _original(self, messages, model=model, **kwargs)
 
+        # Only carry over values the source message explicitly carried.
+        # Anything the upstream translator derived itself (it now fills
+        # ``reasoning_content`` from ``thinking_blocks`` for every model)
+        # is left untouched — stripping it would break providers that
+        # expect the field (OpenRouter-style, DeepSeek R1, …).
         assistant_idx = 0
         for msg in result:
             if msg.get("role") != "assistant":
                 continue
             if assistant_idx in rc_by_idx:
                 msg["reasoning_content"] = rc_by_idx[assistant_idx]
-            elif not model or not _is_deepseek_v4(model):
-                msg.pop("reasoning_content", None)
-            elif (
-                model
-                and _is_deepseek_v4(model)
-                and "reasoning_content" not in msg
-            ):
-                tbs = msg.get("thinking_blocks")
-                if tbs:
-                    parts = [
-                        tb.get("thinking", "")
-                        for tb in tbs
-                        if tb.get("type") == "thinking" and tb.get("thinking")
-                    ]
-                    if parts:
-                        msg["reasoning_content"] = "\n".join(parts)
             assistant_idx += 1
 
         # Phase 2c: repair text blocks the translator produced without a

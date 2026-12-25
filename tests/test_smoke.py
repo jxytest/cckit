@@ -172,7 +172,7 @@ def test_resolve_model_transport_defaults_unprefixed_models_to_chat():
         )
     )
     assert transport.protocol == "chat"
-    assert transport.custom_llm_provider == "openai"
+    assert transport.custom_llm_provider == "custom_openai"
     assert transport.model == "gpt-4o-mini"
     assert transport.api_base == "https://api.openai.com/v1"
 
@@ -185,8 +185,8 @@ def test_resolve_model_transport_uses_prefix_before_base_url_hint():
             base_url="https://api.openai.com/v1/chat/completions",
         )
     )
-    assert transport.protocol == "responses"
-    assert transport.custom_llm_provider == "openai"
+    assert transport.protocol == "chat"
+    assert transport.custom_llm_provider == "custom_openai"
     assert transport.model == "gpt-4o-mini"
     assert transport.api_base == "https://api.openai.com/v1"
 
@@ -212,8 +212,8 @@ def test_resolve_model_transport_uses_base_url_hint_for_unprefixed_models():
     )
     assert responses_transport.protocol == "responses"
     assert responses_transport.custom_llm_provider == "openai"
-    assert responses_transport.model == "responses/gpt-4o-mini"
-    assert responses_transport.api_base == "https://api.openai.com/v1/responses"
+    assert responses_transport.model == "gpt-4o-mini"
+    assert responses_transport.api_base == "https://api.openai.com/v1"
 
     chat_transport = resolve_model_transport(
         ModelConfig(
@@ -222,7 +222,7 @@ def test_resolve_model_transport_uses_base_url_hint_for_unprefixed_models():
         )
     )
     assert chat_transport.protocol == "chat"
-    assert chat_transport.custom_llm_provider == "openai"
+    assert chat_transport.custom_llm_provider == "custom_openai"
     assert chat_transport.model == "qwen-plus"
     assert chat_transport.api_base == "https://dashscope.aliyuncs.com/compatible-mode/v1"
 
@@ -249,7 +249,7 @@ def test_prepare_model_endpoint_uses_litellm_bridge_for_plain_model(monkeypatch)
     assert prepared.bridge is not None
     assert prepared.bridge._primary.config.model == "claude-sonnet-4-6"
     assert prepared.bridge._primary.transport.protocol == "chat"
-    assert prepared.bridge._primary.transport.custom_llm_provider == "openai"
+    assert prepared.bridge._primary.transport.custom_llm_provider == "custom_openai"
 
 
 def test_prepare_model_endpoint_missing_litellm_is_clear(monkeypatch):
@@ -303,7 +303,11 @@ def test_prepare_model_endpoint_uses_base_url_hint_for_direct_anthropic_sdk_path
 
 
 def test_prepare_model_endpoint_prefixed_model_uses_bridge(monkeypatch):
-    """OpenAI-prefixed models should force Responses API routing through the bridge."""
+    """OpenAI-prefixed models go through the bridge as chat/completions.
+
+    ``openai/`` means an OpenAI-compatible chat endpoint (``custom_openai``);
+    the Responses API is opt-in via the ``responses/`` prefix.
+    """
     async def fake_start(self):
         self.base_url = "http://127.0.0.1:41001"
         return self
@@ -324,8 +328,8 @@ def test_prepare_model_endpoint_prefixed_model_uses_bridge(monkeypatch):
     assert prepared.base_url == "http://127.0.0.1:41001"
     assert prepared.bridge is not None
     assert prepared.bridge._primary.config.model == "openai/gpt-4o-mini"
-    assert prepared.bridge._primary.transport.protocol == "responses"
-    assert prepared.bridge._primary.transport.custom_llm_provider == "openai"
+    assert prepared.bridge._primary.transport.protocol == "chat"
+    assert prepared.bridge._primary.transport.custom_llm_provider == "custom_openai"
 
 
 def test_bridge_chat_transport_drops_anthropic_only_fields():
@@ -348,7 +352,7 @@ def test_bridge_chat_transport_drops_anthropic_only_fields():
 
     assert "output_config" not in kwargs
     assert "context_management" not in kwargs
-    assert kwargs["custom_llm_provider"] == "openai"
+    assert kwargs["custom_llm_provider"] == "custom_openai"
     assert kwargs["model"] == "qwen-plus"
     assert kwargs["api_base"] == "https://dashscope.aliyuncs.com/compatible-mode/v1"
 
@@ -378,7 +382,7 @@ def test_bridge_responses_transport_preserves_anthropic_only_fields():
     """Responses transport keeps Anthropic pass-through fields for LiteLLM to handle."""
     bridge = LiteLLMAnthropicBridge(
         ModelConfig(
-            model="openai/gpt-4o-mini",
+            model="responses/gpt-4o-mini",
             api_key="sk-openai",
             base_url="https://api.openai.com/v1",
         )
@@ -403,7 +407,7 @@ def test_bridge_responses_transport_does_not_clamp_max_tokens():
     """Responses transport should preserve the SDK-requested max_tokens."""
     bridge = LiteLLMAnthropicBridge(
         ModelConfig(
-            model="openai/gpt-4o-mini",
+            model="responses/gpt-4o-mini",
             api_key="sk-openai",
             base_url="https://api.openai.com/v1",
             max_tokens=16384,
@@ -460,7 +464,7 @@ def test_deepseek_v4_reasoning_patch_recovers_from_thinking_blocks():
 def test_deepseek_v4_reasoning_survives_anthropic_adapter_translation():
     """reasoning_content must survive LiteLLM's Anthropic→OpenAI message translation."""
     try:
-        from litellm.llms.anthropic.experimental_pass_through.adapters.transformation import (
+        from litellm.llms.anthropic.messages.adapters.transformation import (
             LiteLLMAnthropicMessagesAdapter,
         )
     except ImportError:
@@ -491,7 +495,7 @@ def test_deepseek_v4_reasoning_survives_anthropic_adapter_translation():
 def test_deepseek_v4_reasoning_reconstructed_from_thinking_blocks_in_adapter():
     """Phase 2 should reconstruct reasoning_content from thinking_blocks when no explicit value."""
     try:
-        from litellm.llms.anthropic.experimental_pass_through.adapters.transformation import (
+        from litellm.llms.anthropic.messages.adapters.transformation import (
             LiteLLMAnthropicMessagesAdapter,
         )
     except ImportError:
@@ -521,7 +525,7 @@ def test_deepseek_v4_reasoning_reconstructed_from_thinking_blocks_in_adapter():
 
 
 def test_deepseek_reasoning_patch_does_not_affect_non_deepseek_models():
-    """Non-DeepSeek models must not get reasoning_content injected."""
+    """Non-DeepSeek models must not get reasoning_content injected by the patch."""
     payload = {
         "messages": [
             {"role": "user", "content": "hello"},
@@ -532,7 +536,35 @@ def test_deepseek_reasoning_patch_does_not_affect_non_deepseek_models():
     assert "reasoning_content" not in patched["messages"][1]
 
     try:
-        from litellm.llms.anthropic.experimental_pass_through.adapters.transformation import (
+        from litellm.llms.anthropic.messages.adapters.transformation import (
+            LiteLLMAnthropicMessagesAdapter,
+        )
+    except ImportError:
+        pytest.skip("litellm not installed")
+
+    apply_deepseek_reasoning_patch()
+
+    adapter = LiteLLMAnthropicMessagesAdapter()
+    anthropic_messages = [
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": [{"type": "text", "text": "world"}]},
+    ]
+    openai_messages = adapter.translate_anthropic_messages_to_openai(
+        anthropic_messages, model="qwen-plus"
+    )
+    assistant_msgs = [m for m in openai_messages if m.get("role") == "assistant"]
+    assert "reasoning_content" not in assistant_msgs[0]
+
+
+def test_upstream_reasoning_content_survives_for_non_v4_models():
+    """The patch must not strip reasoning_content that LiteLLM derived itself.
+
+    LiteLLM >= 1.115 flattens ``thinking`` blocks into ``reasoning_content``
+    for every model.  Stripping that for non-DeepSeek-V4 models would break
+    providers that expect the field (DeepSeek R1, OpenRouter-style gateways).
+    """
+    try:
+        from litellm.llms.anthropic.messages.adapters.transformation import (
             LiteLLMAnthropicMessagesAdapter,
         )
     except ImportError:
@@ -552,10 +584,10 @@ def test_deepseek_reasoning_patch_does_not_affect_non_deepseek_models():
         },
     ]
     openai_messages = adapter.translate_anthropic_messages_to_openai(
-        anthropic_messages, model="qwen-plus"
+        anthropic_messages, model="deepseek-reasoner"
     )
     assistant_msgs = [m for m in openai_messages if m.get("role") == "assistant"]
-    assert "reasoning_content" not in assistant_msgs[0]
+    assert assistant_msgs[0]["reasoning_content"] == "Some reasoning."
 
 
 def test_deepseek_v4_does_not_auto_inject_thinking_disabled():
@@ -571,7 +603,7 @@ def test_deepseek_v4_does_not_auto_inject_thinking_disabled():
 def test_deepseek_v4_thinking_disabled_survives_adapter():
     """thinking={type:disabled} must survive the Anthropic adapter translation for DeepSeek V4."""
     try:
-        from litellm.llms.anthropic.experimental_pass_through.adapters.transformation import (
+        from litellm.llms.anthropic.messages.adapters.transformation import (
             LiteLLMAnthropicMessagesAdapter,
         )
     except ImportError:
@@ -595,7 +627,7 @@ def test_deepseek_v4_thinking_disabled_survives_adapter():
 def test_non_deepseek_thinking_disabled_not_passed_through():
     """For non-DeepSeek models, thinking=disabled should follow normal adapter logic."""
     try:
-        from litellm.llms.anthropic.experimental_pass_through.adapters.transformation import (
+        from litellm.llms.anthropic.messages.adapters.transformation import (
             LiteLLMAnthropicMessagesAdapter,
         )
     except ImportError:
@@ -718,7 +750,7 @@ def test_sanitizer_handles_string_content_without_error():
 def test_adapter_translation_output_text_blocks_sanitized():
     """LiteLLM 翻译产物里的残缺 text block 也必须在返回给上游前修好。"""
     try:
-        from litellm.llms.anthropic.experimental_pass_through.adapters.transformation import (
+        from litellm.llms.anthropic.messages.adapters.transformation import (
             LiteLLMAnthropicMessagesAdapter,
         )
     except ImportError:
@@ -871,7 +903,7 @@ def test_types():
     assert result.output_text == ""
 
     model = ModelConfig(model="anthropic/claude-sonnet-4-6", api_key="sk-test")
-    assert model.max_tokens == 16384
+    assert model.max_tokens is None  # unset → CLI uses the model-native default
 
     sandbox = SandboxOptions(enabled=True)
     assert sandbox.enabled is True

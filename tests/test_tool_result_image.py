@@ -220,7 +220,7 @@ _IMAGE_BLOCK = {
 @pytest.fixture
 def adapter():
     litellm_adapters = pytest.importorskip(
-        "litellm.llms.anthropic.experimental_pass_through.adapters.transformation",
+        "litellm.llms.anthropic.messages.adapters.transformation",
     )
     apply_tool_result_image_patch()
     return litellm_adapters.LiteLLMAnthropicMessagesAdapter()

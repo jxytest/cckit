@@ -302,25 +302,37 @@ class SandboxConfigBuilder:
             return deny_read
 
         result: list[str] = []
+        harness_str = str(Path(_CLAUDE_HARNESS_DIR).expanduser())
         for entry in deny_read:
-            norm = str(Path(cls._normalize_path(entry)))
-            harness_str = str(Path(_CLAUDE_HARNESS_DIR).expanduser()).rstrip("/\\")
-            if harness_str == norm or harness_str.startswith(norm + "/"):
+            if cls._is_same_or_child(cls._normalize_path(entry), harness_str):
                 result.extend(_SENSITIVE_HOME_DIRS)
             else:
                 result.append(entry)
         return result
 
     @staticmethod
+    def _is_same_or_child(parent: str, child: str) -> bool:
+        """True when *child* is *parent* itself or a path underneath it.
+
+        Both sides are compared with forward slashes so the answer is the
+        same on Windows (``C:\\Users\\me`` vs ``C:\\Users\\me\\.claude``) and
+        POSIX.  Comparing with a hard-coded ``"/"`` separator silently
+        returned False on Windows and disabled the harness protection.
+        """
+        p = parent.replace("\\", "/").rstrip("/")
+        c = child.replace("\\", "/").rstrip("/")
+        return c == p or c.startswith(p + "/")
+
+    @staticmethod
     def _any_deny_covers_harness(deny_read: list[str]) -> bool:
         """Check whether any deny_read entry is a parent of ``~/.claude/``."""
-        harness = Path(_CLAUDE_HARNESS_DIR).expanduser()
-        harness_str = str(harness).rstrip("/\\")
-        for entry in deny_read:
-            norm = str(Path(SandboxConfigBuilder._normalize_path(entry)))
-            if harness_str == norm or harness_str.startswith(norm + "/"):
-                return True
-        return False
+        harness_str = str(Path(_CLAUDE_HARNESS_DIR).expanduser())
+        return any(
+            SandboxConfigBuilder._is_same_or_child(
+                SandboxConfigBuilder._normalize_path(entry), harness_str,
+            )
+            for entry in deny_read
+        )
 
     def _attach_permissions(
             self,
